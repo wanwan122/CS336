@@ -4,6 +4,9 @@ from jaxtyping import Float, Int, Bool
 from torch import Tensor
 import math
 
+def silu(x: Float[Tensor, " ..."]) -> Float[Tensor, " ..."]:
+    return x * torch.sigmoid(x)
+
 def softmax(x: Float[Tensor, "... d"], dim: int) -> Float[Tensor, "... d"]:
     x_max = x.max(dim=dim, keepdim=True).values
     exp_x = torch.exp(x - x_max)
@@ -22,6 +25,17 @@ def scaled_dot_product_attention(Q: Float[Tensor, " ... queries d_k"],
         scores = scores.masked_fill(~mask, float("-inf"))
     
     return torch.einsum("...qk,...kv->...qv", softmax(scores, dim=-1), V)
+
+def cross_entropy(inputs: Float[Tensor, "... vocab_size"], targets: Int[Tensor, "..."]) -> Float[Tensor, ""]:
+    # Stable cross-entropy:
+    # CE = mean(logsumexp(logits) - logits[target])
+    if inputs.shape[:-1] != targets.shape:
+        raise ValueError("inputs 前导维度必须与 targets 形状一致")
+
+    targets = targets.to(dtype=torch.long, device=inputs.device)
+    log_denom = torch.logsumexp(inputs, dim=-1)
+    target_logits = torch.gather(inputs, dim=-1, index=targets.unsqueeze(-1)).squeeze(-1)
+    return (log_denom - target_logits).mean()
 
 class Embedding(nn.Module):
     def __init__(self, num_embeddings, embedding_dim, weights=None):
@@ -99,7 +113,7 @@ class SwiGLU(nn.Module):
         # up-project to d_ff, apply SiLU gate, then down-project back to d_model
         w1_out = torch.einsum("...m,fm->...f", in_features, self.w1)
         w3_out = torch.einsum("...m,fm->...f", in_features, self.w3)
-        hidden = torch.nn.functional.silu(w1_out) * w3_out
+        hidden = silu(w1_out) * w3_out
         return torch.einsum("...f,mf->...m", hidden, self.w2)
 
 class RotaryPositionalEmbedding(nn.Module):
@@ -164,17 +178,10 @@ class MultiHeadSelfAttention(nn.Module):
         self.num_heads = num_heads
         self.head_dim = d_model // num_heads
 
-        def init_or_use(w):
-            if w is None:
-                w = torch.empty((d_model, d_model))
-                std = (2.0 / (d_model + d_model)) ** 0.5
-                nn.init.trunc_normal_(w, mean=0.0, std=std, a=-3 * std, b=3 * std)
-            return nn.Parameter(w)
-
-        self.q = Linear(q_proj_weight.shape[1], q_proj_weight.shape[0], q_proj_weight)
-        self.k = Linear(k_proj_weight.shape[1], k_proj_weight.shape[0], k_proj_weight)
-        self.v = Linear(v_proj_weight.shape[1], v_proj_weight.shape[0], v_proj_weight)
-        self.o = Linear(o_proj_weight.shape[1], o_proj_weight.shape[0], o_proj_weight)
+        self.q = Linear(d_model, d_model, q_proj_weight)
+        self.k = Linear(d_model, d_model, k_proj_weight)
+        self.v = Linear(d_model, d_model, v_proj_weight)
+        self.o = Linear(d_model, d_model, o_proj_weight)
 
     def forward(self, in_features: Float[Tensor, " ... sequence_length d_model"]):
         # Project to Q, K, V: (..., seq_len, d_model)
@@ -208,17 +215,10 @@ class MultiHeadSelfAttentionWithRope(nn.Module):
         self.num_heads = num_heads
         self.head_dim = d_model // num_heads
 
-        def init_or_use(w):
-            if w is None:
-                w = torch.empty((d_model, d_model))
-                std = (2.0 / (d_model + d_model)) ** 0.5
-                nn.init.trunc_normal_(w, mean=0.0, std=std, a=-3 * std, b=3 * std)
-            return nn.Parameter(w)
-
-        self.q = Linear(q_proj_weight.shape[1], q_proj_weight.shape[0], q_proj_weight)
-        self.k = Linear(k_proj_weight.shape[1], k_proj_weight.shape[0], k_proj_weight)
-        self.v = Linear(v_proj_weight.shape[1], v_proj_weight.shape[0], v_proj_weight)
-        self.o = Linear(o_proj_weight.shape[1], o_proj_weight.shape[0], o_proj_weight)
+        self.q = Linear(d_model, d_model, q_proj_weight)
+        self.k = Linear(d_model, d_model, k_proj_weight)
+        self.v = Linear(d_model, d_model, v_proj_weight)
+        self.o = Linear(d_model, d_model, o_proj_weight)
         self.rope = RotaryPositionalEmbedding(self.head_dim, max_position_embeddings=max_seq_len, base=theta)
 
     def forward(self, in_features: Float[Tensor, " ... sequence_length d_model"], token_positions: Float[Tensor, " ... sequence_length 1"] = None):
@@ -245,3 +245,16 @@ class MultiHeadSelfAttentionWithRope(nn.Module):
         # Output projection
         out = self.o(attn)
         return out
+
+
+class TransformerBlock(nn.Module):
+    def __init__(self, d_model, num_heads, d_ff, max_seq_len, theta, q_proj_weight, k_proj_weight, v_proj_weight, o_proj_weight, w1_weight, w2_weight, w3_weight, ln1_weight, ln2_weight):
+        super().__init__()
+        self.attn = MultiHeadSelfAttentionWithRope(d_model, num_heads, q_proj_weight, k_proj_weight, v_proj_weight, o_proj_weight, max_seq_len, theta)
+        self.ffn = SwiGLU(d_model, d_ff, w1_weight, w2_weight, w3_weight)
+        self.ln1 = RMSNorm(d_model, eps=1e-5, weights=ln1_weight)
+        self.ln2 = RMSNorm(d_model, eps=1e-5, weights=ln2_weight)
+
+    def forward(self, in_features: Float[Tensor, " ... sequence_length d_model"], token_positions: Float[Tensor, " ... sequence_length 1"] = None):
+        attn_residual = in_features + self.attn(self.ln1(in_features), token_positions)
+        return attn_residual + self.ffn(self.ln2(attn_residual))

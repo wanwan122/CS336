@@ -297,7 +297,27 @@ def run_transformer_block(
         Float[Tensor, "batch sequence_length d_model"]: 使用 RoPE 在输入特征上运行
         Transformer block 的输出张量。
     """
-    raise NotImplementedError
+    from cs336_basics.layers import TransformerBlock
+    # ========== 第 1 个子层：pre-norm 自注意力残差 ==========
+    # 输入: in_features, shape = (B, T, d_model)
+    # 输出: attn_residual, shape = (B, T, d_model)
+    transformer_block = TransformerBlock(
+        d_model=d_model,
+        num_heads=num_heads,
+        d_ff=d_ff,
+        max_seq_len=max_seq_len,
+        theta=theta,
+        q_proj_weight=weights["attn.q_proj.weight"],
+        k_proj_weight=weights["attn.k_proj.weight"],
+        v_proj_weight=weights["attn.v_proj.weight"],
+        o_proj_weight=weights["attn.output_proj.weight"],
+        w1_weight=weights["ffn.w1.weight"],
+        w2_weight=weights["ffn.w2.weight"],
+        w3_weight=weights["ffn.w3.weight"],
+        ln1_weight=weights["ln1.weight"],
+        ln2_weight=weights["ln2.weight"],
+    )
+    return transformer_block.forward(in_features)
 
 
 def run_transformer_lm(
@@ -376,7 +396,63 @@ def run_transformer_lm(
         Float[Tensor, "batch_size sequence_length vocab_size"]: 每个 token 预测的未归一化
         下一个词分布。
     """
-    raise NotImplementedError
+    # ========= 输入检查 =========
+    # in_indices: (B, T)，其中 T 不能超过 context_length
+    if in_indices.shape[-1] > context_length:
+        raise ValueError("in_indices 的 sequence_length 不能超过 context_length")
+
+    # ========= 1) token embedding =========
+    # hidden: (B, T, d_model)
+    hidden = run_embedding(
+        vocab_size=vocab_size,
+        d_model=d_model,
+        weights=weights["token_embeddings.weight"],
+        token_ids=in_indices,
+    )
+
+    # ========= 2) 逐层 Transformer block =========
+    # 每层所需键:
+    # - layers.{i}.attn.{q,k,v,output}_proj.weight
+    # - layers.{i}.ln1.weight
+    # - layers.{i}.ffn.w{1,2,3}.weight
+    # - layers.{i}.ln2.weight
+    for layer_idx in range(num_layers):
+        prefix = f"layers.{layer_idx}."
+        block_weights = {
+            "attn.q_proj.weight": weights[f"{prefix}attn.q_proj.weight"],
+            "attn.k_proj.weight": weights[f"{prefix}attn.k_proj.weight"],
+            "attn.v_proj.weight": weights[f"{prefix}attn.v_proj.weight"],
+            "attn.output_proj.weight": weights[f"{prefix}attn.output_proj.weight"],
+            "ln1.weight": weights[f"{prefix}ln1.weight"],
+            "ffn.w1.weight": weights[f"{prefix}ffn.w1.weight"],
+            "ffn.w2.weight": weights[f"{prefix}ffn.w2.weight"],
+            "ffn.w3.weight": weights[f"{prefix}ffn.w3.weight"],
+            "ln2.weight": weights[f"{prefix}ln2.weight"],
+        }
+        hidden = run_transformer_block(
+            d_model=d_model,
+            num_heads=num_heads,
+            d_ff=d_ff,
+            max_seq_len=context_length,
+            theta=rope_theta,
+            weights=block_weights,
+            in_features=hidden,
+        )
+
+    # ========= 3) final RMSNorm + lm_head =========
+    hidden = run_rmsnorm(
+        d_model=d_model,
+        eps=1e-5,
+        weights=weights["ln_final.weight"],
+        in_features=hidden,
+    )
+    logits = run_linear(
+        d_in=d_model,
+        d_out=vocab_size,
+        weights=weights["lm_head.weight"],
+        in_features=hidden,
+    )
+    return logits
 
 
 def run_rmsnorm(
@@ -411,7 +487,8 @@ def run_silu(in_features: Float[Tensor, " ..."]) -> Float[Tensor, " ..."]:
     返回:
         Float[Tensor,"..."]: 与 `in_features` 形状相同的张量，为对每个元素应用 SiLU 后的结果。
     """
-    raise NotImplementedError
+    from cs336_basics.layers import silu
+    return silu(in_features)
 
 
 def run_get_batch(
@@ -431,7 +508,14 @@ def run_get_batch(
         形状为 (batch_size, context_length) 的 torch.LongTensor 元组。
         元组的第一个元素是采样得到的输入序列，第二个元素是对应的语言建模标签。
     """
-    raise NotImplementedError
+    from cs336_basics.data import get_batch
+
+    return get_batch(
+        dataset=dataset,
+        batch_size=batch_size,
+        context_length=context_length,
+        device=device,
+    )
 
 
 def run_softmax(in_features: Float[Tensor, " ..."], dim: int) -> Float[Tensor, " ..."]:
@@ -463,7 +547,8 @@ def run_cross_entropy(
     返回:
         Float[Tensor, ""]: 跨样本的平均交叉熵损失。
     """
-    raise NotImplementedError
+    from cs336_basics.layers import cross_entropy
+    return cross_entropy(inputs, targets)
 
 
 def run_gradient_clipping(parameters: Iterable[torch.nn.Parameter], max_l2_norm: float) -> None:
@@ -475,14 +560,17 @@ def run_gradient_clipping(parameters: Iterable[torch.nn.Parameter], max_l2_norm:
 
     参数的梯度（parameter.grad）应在原地修改。
     """
-    raise NotImplementedError
+    from cs336_basics.optimizers import gradient_clipping
+
+    gradient_clipping(parameters, max_l2_norm)
 
 
 def get_adamw_cls() -> Any:
     """
     返回一个实现 AdamW 的 torch.optim.Optimizer。
     """
-    raise NotImplementedError
+    from cs336_basics.optimizers import AdamW
+    return AdamW
 
 
 def run_get_lr_cosine_schedule(
@@ -505,7 +593,15 @@ def run_get_lr_cosine_schedule(
     返回:
         在指定调度下该迭代的学习率。
     """
-    raise NotImplementedError
+    from cs336_basics.optimizers import get_lr_cosine_schedule
+
+    return get_lr_cosine_schedule(
+        it=it,
+        max_learning_rate=max_learning_rate,
+        min_learning_rate=min_learning_rate,
+        warmup_iters=warmup_iters,
+        cosine_cycle_iters=cosine_cycle_iters,
+    )
 
 
 def run_save_checkpoint(
@@ -523,7 +619,14 @@ def run_save_checkpoint(
         iteration (int): 需要序列化的迭代次数，表示已完成的训练迭代数量。
         out (str | os.PathLike | BinaryIO | IO[bytes]): 序列化模型、优化器和迭代次数的路径或类文件对象。
     """
-    raise NotImplementedError
+    from cs336_basics.checkpointing import save_checkpoint
+
+    save_checkpoint(
+        model=model,
+        optimizer=optimizer,
+        iteration=iteration,
+        out=out,
+    )
 
 
 def run_load_checkpoint(
@@ -542,7 +645,13 @@ def run_load_checkpoint(
     返回:
         int: 之前序列化的迭代次数。
     """
-    raise NotImplementedError
+    from cs336_basics.checkpointing import load_checkpoint
+
+    return load_checkpoint(
+        src=src,
+        model=model,
+        optimizer=optimizer,
+    )
 
 
 def get_tokenizer(
