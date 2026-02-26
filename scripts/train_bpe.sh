@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-data_path="data/owt_valid.txt"
+data_path="data/owt_train.txt"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 INPUT_PATH="${1:-$ROOT_DIR/$data_path}"
-VOCAB_SIZE="${2:-10000}"
+VOCAB_SIZE="${2:-50000}"
 OUT_DIR="${3:-$ROOT_DIR/outputs}"
 
 SPECIAL_ARGS=()
