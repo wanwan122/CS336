@@ -26,9 +26,9 @@ def memory_limit(max_mem):
                 result = f(*args, **kwargs)
                 return result
             finally:
-                # Even if the function above fails (e.g., it exceeds the
-                # memory limit), reset the memory limit back to the
-                # previous limit so other tests aren't affected.
+                # 即使上面的函数失败（例如超过内存限制），
+                # 也要把内存限制恢复到之前的值，
+                # 以免影响其他测试。
                 resource.setrlimit(resource.RLIMIT_AS, prev_limits)
 
         return wrapper
@@ -50,14 +50,13 @@ def get_tokenizer_from_vocab_merges_path(
             cleaned_line = line.rstrip()
             if cleaned_line and len(cleaned_line.split(" ")) == 2:
                 gpt2_bpe_merges.append(tuple(cleaned_line.split(" ")))
-    # The GPT-2 tokenizer uses a remapped unicode encoding for bytes. Let's
-    # just return the original bytes, so we don't force students to use
-    # any particular encoding scheme.
+    # GPT-2 tokenizer 对字节使用了重映射的 unicode 编码。
+    # 这里统一还原为原始 bytes，避免强制学生使用特定编码方案。
     vocab = {
         gpt2_vocab_index: bytes([gpt2_byte_decoder[token] for token in gpt2_vocab_item])
         for gpt2_vocab_item, gpt2_vocab_index in gpt2_vocab.items()
     }
-    # If any of the special tokens don't exist in the vocab, append them to the vocab.
+    # 如果某些 special token 不在词表里，就追加到词表中。
     if special_tokens:
         for special_token in special_tokens:
             byte_encoded_special_token = special_token.encode("utf-8")
@@ -181,6 +180,7 @@ def test_ascii_string_matches_tiktoken():
 
     reference_ids = reference_tokenizer.encode(test_string)
     ids = tokenizer.encode(test_string)
+    # 如需严格对齐 tiktoken，可取消下一行断言注释
     # assert ids == reference_ids
 
     tokenized_string = [tokenizer.decode([x]) for x in ids]
@@ -223,7 +223,7 @@ def test_roundtrip_unicode_string_with_special_tokens():
     test_string = "Héllò hôw <|endoftext|><|endoftext|> are ü? 🙃<|endoftext|>"
     encoded_ids = tokenizer.encode(test_string)
     tokenized_string = [tokenizer.decode([x]) for x in encoded_ids]
-    # Ensure the special <|endoftext|> token is preserved
+    # 确保 special token <|endoftext|> 被完整保留
     assert tokenized_string.count("<|endoftext|>") == 3
 
     decoded_string = tokenizer.decode(encoded_ids)
@@ -255,10 +255,10 @@ def test_overlapping_special_tokens():
 
     ids = tokenizer.encode(test_string)
     tokenized_string = [tokenizer.decode([x]) for x in ids]
-    # Ensure the double <|endoftext|><|endoftext|> is preserved as a single token
+    # 确保双连的 <|endoftext|><|endoftext|> 被保留为单个 token
     assert tokenized_string.count("<|endoftext|>") == 1
     assert tokenized_string.count("<|endoftext|><|endoftext|>") == 1
-    # Test roundtrip
+    # 测试编码-解码往返一致
     assert tokenizer.decode(ids) == test_string
 
 
@@ -415,7 +415,7 @@ def test_encode_iterable_tinystories_matches_tiktoken():
 
 @pytest.mark.skipif(
     not sys.platform.startswith("linux"),
-    reason="rlimit support for non-linux systems is spotty.",
+    reason="非 Linux 系统上的 rlimit 支持不稳定。",
 )
 def test_encode_iterable_memory_usage():
     tokenizer = get_tokenizer_from_vocab_merges_path(
@@ -430,12 +430,12 @@ def test_encode_iterable_memory_usage():
 
 @pytest.mark.skipif(
     not sys.platform.startswith("linux"),
-    reason="rlimit support for non-linux systems is spotty.",
+    reason="非 Linux 系统上的 rlimit 支持不稳定。",
 )
-@pytest.mark.xfail(reason="Tokenizer.encode is expected to take more memory than allotted (1MB).")
+@pytest.mark.xfail(reason="预期 Tokenizer.encode 会超过分配的内存上限（1MB）。")
 def test_encode_memory_usage():
     """
-    We expect this test to fail, since Tokenizer.encode is not expected to be memory efficient.
+    这个测试预期会失败，因为 Tokenizer.encode 不要求做到高内存效率。
     """
     tokenizer = get_tokenizer_from_vocab_merges_path(
         vocab_path=VOCAB_PATH,
@@ -449,8 +449,8 @@ def test_encode_memory_usage():
 @memory_limit(int(1e6))
 def _encode_iterable(tokenizer, iterable):
     """
-    We place tokenizer.encode_iterable into a separate function so we can limit memory
-    for just this function. We set the memory limit to 1MB.
+    把 tokenizer.encode_iterable 放到单独函数里，
+    这样可以只对这个函数施加内存限制（1MB）。
     """
     yield from tokenizer.encode_iterable(iterable)
 
@@ -458,7 +458,7 @@ def _encode_iterable(tokenizer, iterable):
 @memory_limit(int(1e6))
 def _encode(tokenizer, text):
     """
-    We place tokenizer.encode into a separate function so we can limit memory
-    for just this function. We set the memory limit to 1MB.
+    把 tokenizer.encode 放到单独函数里，
+    这样可以只对这个函数施加内存限制（1MB）。
     """
     return tokenizer.encode(text)
