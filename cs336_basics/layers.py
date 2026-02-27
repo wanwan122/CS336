@@ -31,9 +31,11 @@ def cross_entropy(inputs: Float[Tensor, "... vocab_size"], targets: Int[Tensor, 
     # CE = mean(logsumexp(logits) - logits[target])
     if inputs.shape[:-1] != targets.shape:
         raise ValueError("inputs 前导维度必须与 targets 形状一致")
-
+    
+    m = torch.max(inputs,dim=-1,keepdim=True).values
     targets = targets.to(dtype=torch.long, device=inputs.device)
-    log_denom = torch.logsumexp(inputs, dim=-1)
+
+    log_denom = m.squeeze(-1) + torch.log(torch.sum(torch.exp(inputs-m),dim=-1))
     target_logits = torch.gather(inputs, dim=-1, index=targets.unsqueeze(-1)).squeeze(-1)
     return (log_denom - target_logits).mean()
 
